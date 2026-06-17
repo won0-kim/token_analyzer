@@ -1,0 +1,34 @@
+{
+  "default_model": "custom",
+  "_note": "Rates are USD per 1M tokens. Keys are matched against the raw model id (e.g. claude-opus-4-8); a trailing -YYYYMMDD date suffix is stripped, then the model family (opus/sonnet/haiku) is used as a fallback. cache_read is the cache hit (read) price, cache_write is the cache creation (write) price.",
+  "models": {
+    "custom": {
+      "display_name": "Custom",
+      "input_usd_per_1m": 0,
+      "cache_read_usd_per_1m": 0,
+      "cache_write_usd_per_1m": 0,
+      "output_usd_per_1m": 0
+    },
+    "opus": {
+      "display_name": "Claude Opus",
+      "input_usd_per_1m": 15,
+      "cache_read_usd_per_1m": 1.5,
+      "cache_write_usd_per_1m": 18.75,
+      "output_usd_per_1m": 75
+    },
+    "sonnet": {
+      "display_name": "Claude Sonnet",
+      "input_usd_per_1m": 3,
+      "cache_read_usd_per_1m": 0.3,
+      "cache_write_usd_per_1m": 3.75,
+      "output_usd_per_1m": 15
+    },
+    "haiku": {
+      "display_name": "Claude Haiku",
+      "input_usd_per_1m": 1,
+      "cache_read_usd_per_1m": 0.1,
+      "cache_write_usd_per_1m": 1.25,
+      "output_usd_per_1m": 5
+    }
+  }
+}
