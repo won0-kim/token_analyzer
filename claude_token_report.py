@@ -17,11 +17,16 @@ DEFAULT_MODEL_INFO = SCRIPT_DIR / "claude_model_info.json"
 
 # Token dimensions recorded by Claude Code in message.usage.
 # Claude reports the cached portions separately from input_tokens, so the
-# total is the sum of all four (input is the uncached input count).
+# total is the sum of input + cache_read + cache_creation + output (input is
+# the uncached input count). cache_creation (cache write) is split into 5m and
+# 1h sub-counts because Anthropic prices the two TTLs differently; the total
+# cache_creation_input_tokens is kept for display and equals 5m + 1h.
 USAGE_KEYS = (
     "input_tokens",
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
+    "cache_creation_5m_input_tokens",
+    "cache_creation_1h_input_tokens",
     "output_tokens",
     "total_tokens",
 )
@@ -29,7 +34,8 @@ USAGE_KEYS = (
 RATE_KEYS = (
     "input_usd_per_1m",
     "cache_read_usd_per_1m",
-    "cache_write_usd_per_1m",
+    "cache_write_5m_usd_per_1m",
+    "cache_write_1h_usd_per_1m",
     "output_usd_per_1m",
 )
 
@@ -352,8 +358,7 @@ def parse_session_file(task: tuple[str, str, str, str, bool, int]) -> tuple[dict
         "cwd": "",
         "source": "",
         "firstPrompt": "",
-        "_tokenEvents": [],
-        "_tokenKeys": set(),
+        "_tokenByKey": {},
     }
 
     with file_path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -399,20 +404,23 @@ def parse_session_file(task: tuple[str, str, str, str, bool, int]) -> tuple[dict
                 continue
             model = message.get("model") or "unknown"
             event_key = token_event_key(event, message, timestamp, normalized)
-            if event_key in session["_tokenKeys"]:
+            # A single assistant turn is written multiple times while streaming:
+            # partial stubs (output_tokens=1, no stop_reason) plus the final
+            # complete usage. Keep the record with the largest total — the final
+            # one — rather than whichever was written first.
+            existing = session["_tokenByKey"].get(event_key)
+            if existing is not None and normalized["total_tokens"] <= existing["usage"]["total_tokens"]:
                 continue
-            session["_tokenKeys"].add(event_key)
-            session["_tokenEvents"].append(
-                {
-                    "key": event_key,
-                    "timestamp": timestamp,
-                    "day": day,
-                    "model": model,
-                    "usage": normalized,
-                }
-            )
+            session["_tokenByKey"][event_key] = {
+                "key": event_key,
+                "timestamp": timestamp,
+                "day": day,
+                "model": model,
+                "usage": normalized,
+            }
 
-    session.pop("_tokenKeys", None)
+    session["_tokenEvents"] = list(session["_tokenByKey"].values())
+    session.pop("_tokenByKey", None)
     return session, parse_errors
 
 
@@ -436,10 +444,22 @@ def empty_usage() -> dict[str, int]:
 
 
 def normalize_usage(usage: dict) -> dict[str, int]:
+    cache_total = int(usage.get("cache_creation_input_tokens") or 0)
+    detail = usage.get("cache_creation") or {}
+    cache_5m = int(detail.get("ephemeral_5m_input_tokens") or 0)
+    cache_1h = int(detail.get("ephemeral_1h_input_tokens") or 0)
+    # If the per-TTL breakdown is absent, attribute the whole cache write to the
+    # 5-minute tier (the default TTL). If present, trust the recorded total.
+    if cache_5m + cache_1h == 0:
+        cache_5m = cache_total
+    if cache_total == 0:
+        cache_total = cache_5m + cache_1h
     values = {
         "input_tokens": int(usage.get("input_tokens") or 0),
         "cache_read_input_tokens": int(usage.get("cache_read_input_tokens") or 0),
-        "cache_creation_input_tokens": int(usage.get("cache_creation_input_tokens") or 0),
+        "cache_creation_input_tokens": cache_total,
+        "cache_creation_5m_input_tokens": cache_5m,
+        "cache_creation_1h_input_tokens": cache_1h,
         "output_tokens": int(usage.get("output_tokens") or 0),
     }
     values["total_tokens"] = (
@@ -503,7 +523,10 @@ def resolve_pricing_key(model: str, models: dict) -> str | None:
     if base in models:
         return base
     low = model.lower()
-    for family in ("opus", "sonnet", "haiku"):
+    # Mythos shares Fable's pricing.
+    if "mythos" in low and "fable" in models:
+        return "fable"
+    for family in ("opus", "sonnet", "haiku", "fable"):
         if family in low and family in models:
             return family
     return None
@@ -513,7 +536,8 @@ def estimate_cost(usage: dict[str, int], rates: dict[str, float]) -> float:
     return (
         usage.get("input_tokens", 0) * rates["input_usd_per_1m"]
         + usage.get("cache_read_input_tokens", 0) * rates["cache_read_usd_per_1m"]
-        + usage.get("cache_creation_input_tokens", 0) * rates["cache_write_usd_per_1m"]
+        + usage.get("cache_creation_5m_input_tokens", 0) * rates["cache_write_5m_usd_per_1m"]
+        + usage.get("cache_creation_1h_input_tokens", 0) * rates["cache_write_1h_usd_per_1m"]
         + usage.get("output_tokens", 0) * rates["output_usd_per_1m"]
     ) / 1_000_000
 
@@ -582,9 +606,10 @@ def token_event_key(event: dict, message: dict, timestamp: str, usage: dict[str,
 
 
 def merge_sessions(file_sessions) -> tuple[dict[str, dict], int]:
+    file_sessions = list(file_sessions)
     merged: dict[str, dict] = {}
-    duplicate_token_events = 0
 
+    # Collect session metadata (files, cwd, prompt) keyed by session id.
     for file_session in file_sessions:
         session_id = file_session["id"] or file_session["file"]
         target = merged.setdefault(
@@ -599,40 +624,51 @@ def merge_sessions(file_sessions) -> tuple[dict[str, dict], int]:
                 "firstSeen": "",
                 "lastSeen": "",
                 "firstPrompt": "",
-                "usage": empty_usage(),
-                "days": defaultdict(empty_usage),
-                "modelUsage": defaultdict(empty_usage),
-                "dayModelUsage": defaultdict(lambda: defaultdict(empty_usage)),
-                "tokenEventCount": 0,
-                "_tokenKeys": set(),
             },
         )
-
         if file_session["file"] not in target["files"]:
             target["files"].append(file_session["file"])
             target["fileCount"] = len(target["files"])
             target["file"] = target["files"][0]
-
         target["cwd"] = target["cwd"] or file_session["cwd"]
         target["source"] = target["source"] or file_session["source"]
         target["firstPrompt"] = target["firstPrompt"] or file_session["firstPrompt"]
 
+    # Dedup token events GLOBALLY by key. One API call (requestId + message.id)
+    # is billed once even though resume/fork copies it into transcripts under
+    # different session ids. Keep the largest-total record and remember which
+    # session it belongs to, so the event is counted exactly once.
+    global_best: dict[str, tuple[dict, str]] = {}
+    duplicate_token_events = 0
+    for file_session in file_sessions:
+        session_id = file_session["id"] or file_session["file"]
         for event in file_session["_tokenEvents"]:
-            if event["key"] in target["_tokenKeys"]:
+            existing = global_best.get(event["key"])
+            if existing is not None:
                 duplicate_token_events += 1
-                continue
-            target["_tokenKeys"].add(event["key"])
-            model = event.get("model") or "unknown"
-            add_usage(target["usage"], event["usage"])
-            add_usage(target["days"][event["day"]], event["usage"])
-            add_usage(target["modelUsage"][model], event["usage"])
-            add_usage(target["dayModelUsage"][event["day"]][model], event["usage"])
-            target["firstSeen"] = min_iso(target["firstSeen"], event["timestamp"])
-            target["lastSeen"] = max_iso(target["lastSeen"], event["timestamp"])
-            target["tokenEventCount"] += 1
+                if event["usage"]["total_tokens"] <= existing[0]["usage"]["total_tokens"]:
+                    continue
+            global_best[event["key"]] = (event, session_id)
 
-    for session in merged.values():
-        session.pop("_tokenKeys", None)
+    # Initialize aggregation buckets, then attribute each deduped event to its
+    # owning session.
+    for target in merged.values():
+        target["usage"] = empty_usage()
+        target["days"] = defaultdict(empty_usage)
+        target["modelUsage"] = defaultdict(empty_usage)
+        target["dayModelUsage"] = defaultdict(lambda: defaultdict(empty_usage))
+        target["tokenEventCount"] = 0
+
+    for event, session_id in global_best.values():
+        target = merged[session_id]
+        model = event.get("model") or "unknown"
+        add_usage(target["usage"], event["usage"])
+        add_usage(target["days"][event["day"]], event["usage"])
+        add_usage(target["modelUsage"][model], event["usage"])
+        add_usage(target["dayModelUsage"][event["day"]][model], event["usage"])
+        target["firstSeen"] = min_iso(target["firstSeen"], event["timestamp"])
+        target["lastSeen"] = max_iso(target["lastSeen"], event["timestamp"])
+        target["tokenEventCount"] += 1
 
     return merged, duplicate_token_events
 
@@ -885,7 +921,7 @@ def render_html(data: dict) -> str:
       return days[0] + " ~ " + days[days.length - 1];
     }}
     function emptyUsage() {{
-      return {{ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0, total_tokens: 0 }};
+      return {{ input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation_5m_input_tokens: 0, cache_creation_1h_input_tokens: 0, output_tokens: 0, total_tokens: 0 }};
     }}
     function emptyAggregate() {{
       return {{ ...emptyUsage(), model_usage: {{}} }};
@@ -894,6 +930,8 @@ def render_html(data: dict) -> str:
       target.input_tokens += usage.input_tokens || 0;
       target.cache_read_input_tokens += usage.cache_read_input_tokens || 0;
       target.cache_creation_input_tokens += usage.cache_creation_input_tokens || 0;
+      target.cache_creation_5m_input_tokens += usage.cache_creation_5m_input_tokens || 0;
+      target.cache_creation_1h_input_tokens += usage.cache_creation_1h_input_tokens || 0;
       target.output_tokens += usage.output_tokens || 0;
       target.total_tokens += usage.total_tokens || 0;
     }}
@@ -958,7 +996,8 @@ def render_html(data: dict) -> str:
         total += (
           (modelTokens.input_tokens || 0) * (rates.input_usd_per_1m || 0) +
           (modelTokens.cache_read_input_tokens || 0) * (rates.cache_read_usd_per_1m || 0) +
-          (modelTokens.cache_creation_input_tokens || 0) * (rates.cache_write_usd_per_1m || 0) +
+          (modelTokens.cache_creation_5m_input_tokens || 0) * (rates.cache_write_5m_usd_per_1m || 0) +
+          (modelTokens.cache_creation_1h_input_tokens || 0) * (rates.cache_write_1h_usd_per_1m || 0) +
           (modelTokens.output_tokens || 0) * (rates.output_usd_per_1m || 0)
         ) / 1000000;
       }}

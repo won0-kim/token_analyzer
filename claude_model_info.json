@@ -1,33 +1,45 @@
 {
   "default_model": "custom",
-  "_note": "Rates are USD per 1M tokens. Keys are matched against the raw model id (e.g. claude-opus-4-8); a trailing -YYYYMMDD date suffix is stripped, then the model family (opus/sonnet/haiku) is used as a fallback. cache_read is the cache hit (read) price, cache_write is the cache creation (write) price.",
+  "_note": "Rates are USD per 1M tokens (Anthropic published list pricing). Keys match the raw model id (e.g. claude-opus-4-8); a trailing -YYYYMMDD date suffix is stripped, then the model family (opus/sonnet/haiku/fable) is the fallback. cache_read = cache hit/refresh; cache_write_5m / cache_write_1h are the 5-minute and 1-hour cache creation (write) prices. Standard ratios: cache_read = 0.1x input, 5m write = 1.25x input, 1h write = 2x input.",
   "models": {
     "custom": {
       "display_name": "Custom",
       "input_usd_per_1m": 0,
       "cache_read_usd_per_1m": 0,
-      "cache_write_usd_per_1m": 0,
+      "cache_write_5m_usd_per_1m": 0,
+      "cache_write_1h_usd_per_1m": 0,
       "output_usd_per_1m": 0
     },
+    "fable": {
+      "display_name": "Claude Fable 5 / Mythos 5",
+      "input_usd_per_1m": 10,
+      "cache_read_usd_per_1m": 1,
+      "cache_write_5m_usd_per_1m": 12.5,
+      "cache_write_1h_usd_per_1m": 20,
+      "output_usd_per_1m": 50
+    },
     "opus": {
-      "display_name": "Claude Opus",
-      "input_usd_per_1m": 15,
-      "cache_read_usd_per_1m": 1.5,
-      "cache_write_usd_per_1m": 18.75,
-      "output_usd_per_1m": 75
+      "display_name": "Claude Opus 4.x",
+      "input_usd_per_1m": 5,
+      "cache_read_usd_per_1m": 0.5,
+      "cache_write_5m_usd_per_1m": 6.25,
+      "cache_write_1h_usd_per_1m": 10,
+      "output_usd_per_1m": 25
     },
     "sonnet": {
-      "display_name": "Claude Sonnet",
+      "display_name": "Claude Sonnet 4.6",
       "input_usd_per_1m": 3,
       "cache_read_usd_per_1m": 0.3,
-      "cache_write_usd_per_1m": 3.75,
+      "cache_write_5m_usd_per_1m": 3.75,
+      "cache_write_1h_usd_per_1m": 6,
       "output_usd_per_1m": 15
     },
     "haiku": {
-      "display_name": "Claude Haiku",
+      "display_name": "Claude Haiku 4.5",
       "input_usd_per_1m": 1,
       "cache_read_usd_per_1m": 0.1,
-      "cache_write_usd_per_1m": 1.25,
+      "cache_write_5m_usd_per_1m": 1.25,
+      "cache_write_1h_usd_per_1m": 2,
       "output_usd_per_1m": 5
     }
   }
